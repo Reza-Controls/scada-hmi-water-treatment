@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Water Treatment Plant — HMI</title>
+<script src="/vendor_js/socket.io.min.js"></script>
+<script src="/vendor_js/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #12161a;
+    --panel: #1b2127;
+    --panel-border: #2a323a;
+    --text-primary: #d8dee3;
+    --text-dim: #7d8892;
+    --mono: 'Consolas', 'SF Mono', 'Cascadia Code', monospace;
+    --run: #3fae5a;
+    --off: #4b5560;
+    --fault: #d64545;
+    --warn: #d6a545;
+    --pipe: #3a444d;
+    --pipe-active: #3f7fae;
+  }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text-primary);
+    font-family: 'Segoe UI', Arial, sans-serif;
+    margin: 0;
+    padding: 16px;
+  }
+  h1 {
+    font-size: 18px;
+    font-weight: 600;
+    margin: 0 0 4px 0;
+    letter-spacing: 0.02em;
+  }
+  .subtitle { color: var(--text-dim); font-size: 12px; margin-bottom: 14px; }
+
+  #alarm-banner {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+    min-height: 20px;
+  }
+  .alarm-chip {
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 3px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    animation: pulse 1.4s infinite;
+  }
+  .alarm-chip.High { background: #4a1a1a; border: 1px solid var(--fault); color: #ff8a8a; }
+  .alarm-chip.Medium { background: #4a3a1a; border: 1px solid var(--warn); color: #ffce7a; }
+  .alarm-chip.Low { background: #3a3a1a; border: 1px solid #999; color: #d8d8a0; }
+  .alarm-chip.ack { animation: none; opacity: 0.55; }
+  .alarm-chip button {
+    background: none; border: 1px solid currentColor; color: inherit;
+    font-size: 10px; padding: 2px 6px; border-radius: 2px; cursor: pointer;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+  .layout { display: grid; grid-template-columns: 1fr 300px; gap: 16px; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 6px;
+    padding: 14px;
+  }
+  .panel h2 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-dim);
+    margin: 0 0 10px 0;
+    font-weight: 600;
+  }
+
+  svg text { font-family: var(--mono); }
+  .equip-label { font-size: 11px; fill: var(--text-dim); font-family: 'Segoe UI', Arial, sans-serif; }
+  .equip-value { font-size: 13px; fill: var(--text-primary); font-weight: bold; }
+  .tag-name { font-size: 9px; fill: var(--text-dim); font-family: 'Segoe UI', Arial, sans-serif; }
+
+  .ctrl-row {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 8px 0; border-bottom: 1px solid var(--panel-border); font-size: 13px;
+  }
+  .ctrl-row:last-child { border-bottom: none; }
+  .ctrl-btns button {
+    font-family: inherit; font-size: 11px; padding: 4px 10px; margin-left: 4px;
+    border-radius: 3px; border: 1px solid var(--panel-border); background: #232a31;
+    color: var(--text-primary); cursor: pointer;
+  }
+  .ctrl-btns button.active-start { background: #1e3a26; border-color: var(--run); color: #9ee6ad; }
+  .ctrl-btns button.active-stop { background: #3a1e1e; border-color: var(--fault); color: #ffb0b0; }
+
+  #chart-container { height: 220px; margin-top: 16px; }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+</style>
+</head>
+<body>
+
+<h1>🚰 Water Treatment Plant — HMI Mimic Panel</h1>
+<div class="subtitle">Simulated PLC over Modbus TCP · Live process view · Portfolio demo project</div>
+
+<div id="alarm-banner"><span style="color: var(--text-dim); font-size: 12px;">No active alarms</span></div>
+
+<div class="layout">
+  <div class="panel">
+    <h2>Process Overview</h2>
+    <svg id="mimic" viewBox="0 0 900 320" width="100%">
+      <!-- Pipes -->
+      <line id="pipe-101-floc" x1="90" y1="120" x2="210" y2="120" stroke="var(--pipe)" stroke-width="6"/>
+      <line id="pipe-floc-sed" x1="270" y1="120" x2="360" y2="120" stroke="var(--pipe)" stroke-width="6"/>
+      <line id="pipe-sed-filt" x1="420" y1="120" x2="510" y2="120" stroke="var(--pipe)" stroke-width="6"/>
+      <line id="pipe-filt-cl2" x1="570" y1="120" x2="640" y2="120" stroke="var(--pipe)" stroke-width="6"/>
+      <line id="pipe-cl2-cw" x1="640" y1="140" x2="640" y2="200" stroke="var(--pipe)" stroke-width="6"/>
+      <line id="pipe-cw-102" x1="700" y1="230" x2="760" y2="230" stroke="var(--pipe)" stroke-width="6"/>
+      <line id="pipe-102-dist" x1="800" y1="230" x2="870" y2="230" stroke="var(--pipe)" stroke-width="6"/>
+
+      <!-- P-101 -->
+      <circle id="p101-icon" cx="60" cy="120" r="26" fill="var(--off)" stroke="#000" stroke-width="1"/>
+      <text x="60" y="124" text-anchor="middle" class="equip-value" fill="#fff">P-101</text>
+      <text x="60" y="160" text-anchor="middle" class="tag-name">FIT-101 flow</text>
+      <text id="val-flow" x="60" y="174" text-anchor="middle" class="equip-value">--</text>
+
+      <!-- Coag/Floc basin -->
+      <rect x="210" y="90" width="60" height="60" rx="4" fill="#232a31" stroke="var(--pipe)"/>
+      <text x="240" y="82" text-anchor="middle" class="equip-label">Coag/Floc</text>
+      <circle id="p103-icon" cx="240" cy="120" r="16" fill="var(--off)"/>
+      <text x="240" y="124" text-anchor="middle" class="tag-name" fill="#fff">P103</text>
+      <text x="240" y="172" text-anchor="middle" class="tag-name">AIT-303 pH</text>
+      <text id="val-ph" x="240" y="186" text-anchor="middle" class="equip-value">--</text>
+
+      <!-- Sedimentation basin -->
+      <rect x="360" y="90" width="60" height="60" rx="4" fill="#232a31" stroke="var(--pipe)"/>
+      <text x="390" y="82" text-anchor="middle" class="equip-label">Sedimentation</text>
+      <text x="390" y="172" text-anchor="middle" class="tag-name">AIT-301 turbidity</text>
+      <text id="val-turbidity" x="390" y="186" text-anchor="middle" class="equip-value">--</text>
+
+      <!-- Filter -->
+      <rect x="510" y="90" width="60" height="60" rx="4" fill="#232a31" stroke="var(--pipe)"/>
+      <text x="540" y="82" text-anchor="middle" class="equip-label">Filter</text>
+      <text x="540" y="172" text-anchor="middle" class="tag-name">PIT-401 dP</text>
+      <text id="val-dp" x="540" y="186" text-anchor="middle" class="equip-value">--</text>
+      <rect id="v201-icon" x="503" y="105" width="12" height="30" fill="var(--off)"/>
+      <text x="509" y="150" text-anchor="middle" class="tag-name">V201</text>
+      <rect id="v202-icon" x="565" y="150" width="12" height="30" fill="var(--off)"/>
+      <text x="571" y="195" text-anchor="middle" class="tag-name">V202 (bw)</text>
+
+      <!-- Chlorination -->
+      <circle id="p104-icon" cx="640" cy="120" r="16" fill="var(--off)"/>
+      <text x="640" y="124" text-anchor="middle" class="tag-name" fill="#fff">P104</text>
+      <text x="640" y="82" text-anchor="middle" class="equip-label">Cl2 dosing</text>
+      <text x="640" y="172" text-anchor="middle" class="tag-name">AIT-302 Cl2</text>
+      <text id="val-chlorine" x="640" y="186" text-anchor="middle" class="equip-value">--</text>
+
+      <!-- Clearwell -->
+      <rect x="600" y="200" width="100" height="70" rx="4" fill="#232a31" stroke="var(--pipe)"/>
+      <rect id="cw-level-fill" x="602" y="268" width="96" height="0" fill="var(--pipe-active)" opacity="0.6"/>
+      <text x="650" y="192" text-anchor="middle" class="equip-label">Clearwell</text>
+      <text x="650" y="238" text-anchor="middle" class="tag-name">LIT-201 level</text>
+      <text id="val-level" x="650" y="254" text-anchor="middle" class="equip-value">--</text>
+
+      <!-- P-102 -->
+      <circle id="p102-icon" cx="780" cy="230" r="26" fill="var(--off)" stroke="#000" stroke-width="1"/>
+      <text x="780" y="234" text-anchor="middle" class="equip-value" fill="#fff">P-102</text>
+      <text x="780" y="270" text-anchor="middle" class="equip-label">to distribution</text>
+    </svg>
+  </div>
+
+  <div class="panel">
+    <h2>Operator Controls</h2>
+    <div class="ctrl-row">
+      <span><span class="status-dot" id="dot-p101"></span>P-101 Raw Water Pump</span>
+      <span class="ctrl-btns">
+        <button onclick="sendCmd('P101', true)">Start</button>
+        <button onclick="sendCmd('P101', false)">Stop</button>
+      </span>
+    </div>
+    <div class="ctrl-row">
+      <span><span class="status-dot" id="dot-p102"></span>P-102 High-Service Pump</span>
+      <span class="ctrl-btns">
+        <button onclick="sendCmd('P102', true)">Start</button>
+        <button onclick="sendCmd('P102', false)">Stop</button>
+      </span>
+    </div>
+    <div class="ctrl-row">
+      <span><span class="status-dot" id="dot-p103"></span>P-103 Alum Dosing</span>
+      <span class="ctrl-btns">
+        <button onclick="sendCmd('P103', true)">Start</button>
+        <button onclick="sendCmd('P103', false)">Stop</button>
+      </span>
+    </div>
+    <div class="ctrl-row">
+      <span><span class="status-dot" id="dot-p104"></span>P-104 Chlorine Dosing</span>
+      <span class="ctrl-btns">
+        <button onclick="sendCmd('P104', true)">Start</button>
+        <button onclick="sendCmd('P104', false)">Stop</button>
+      </span>
+    </div>
+    <div class="ctrl-row">
+      <span><span class="status-dot" id="dot-v201"></span>V-201 Filter Inlet</span>
+      <span class="ctrl-btns">
+        <button onclick="sendCmd('V201', true)">Open</button>
+        <button onclick="sendCmd('V201', false)">Close</button>
+      </span>
+    </div>
+    <div class="ctrl-row">
+      <span><span class="status-dot" id="dot-v202"></span>V-202 Backwash</span>
+      <span class="ctrl-btns">
+        <button onclick="sendCmd('V202', true)">Open</button>
+        <button onclick="sendCmd('V202', false)">Close</button>
+      </span>
+    </div>
+
+    <h2 style="margin-top:18px;">Trend</h2>
+    <div id="chart-container"><canvas id="trendChart"></canvas></div>
+  </div>
+</div>
+
+<script>
+const socket = io();
+const trendData = { labels: [], level: [], turbidity: [], chlorine: [] };
+const MAX_POINTS = 60;
+
+const ctx = document.getElementById('trendChart').getContext('2d');
+const chart = new Chart(ctx, {
+  type: 'line',
+  data: {
+    labels: trendData.labels,
+    datasets: [
+      { label: 'Level %', data: trendData.level, borderColor: '#3f7fae', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y' },
+      { label: 'Turbidity NTU', data: trendData.turbidity, borderColor: '#d6a545', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y1' },
+      { label: 'Cl2 mg/L', data: trendData.chlorine, borderColor: '#3fae5a', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y1' },
+    ],
+  },
+  options: {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    scales: {
+      x: { display: false },
+      y: { position: 'left', ticks: { color: '#7d8892', font: { size: 9 } }, grid: { color: '#2a323a' } },
+      y1: { position: 'right', ticks: { color: '#7d8892', font: { size: 9 } }, grid: { display: false } },
+    },
+    plugins: { legend: { labels: { color: '#d8dee3', font: { size: 10 } } } },
+  },
+});
+
+function sendCmd(tag, state) {
+  socket.emit('command', { tag, state });
+}
+
+function ackAlarm(id) {
+  socket.emit('ack_alarm', { id });
+}
+
+function setEquip(id, running, faultId) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (faultId && document.getElementById(faultId)) {
+    // handled by caller
+  }
+  el.setAttribute('fill', running ? 'var(--run)' : 'var(--off)');
+}
+
+socket.on('tag_update', (data) => {
+  const t = data.tags;
+  if (!t || Object.keys(t).length === 0) return;
+
+  document.getElementById('val-flow').textContent = t.flow.toFixed(1) + ' m3/h';
+  document.getElementById('val-level').textContent = t.level.toFixed(1) + ' %';
+  document.getElementById('val-turbidity').textContent = t.turbidity.toFixed(2) + ' NTU';
+  document.getElementById('val-chlorine').textContent = t.chlorine.toFixed(2) + ' mg/L';
+  document.getElementById('val-ph').textContent = t.ph.toFixed(2);
+  document.getElementById('val-dp').textContent = t.dp.toFixed(1) + ' kPa';
+
+  const p101color = t.p101_fault ? 'var(--fault)' : (t.p101_running ? 'var(--run)' : 'var(--off)');
+  document.getElementById('p101-icon').setAttribute('fill', p101color);
+  const p102color = t.p102_fault ? 'var(--fault)' : (t.p102_running ? 'var(--run)' : 'var(--off)');
+  document.getElementById('p102-icon').setAttribute('fill', p102color);
+  setEquip('p103-icon', t.p103_running);
+  setEquip('p104-icon', t.p104_running);
+  setEquip('v201-icon', t.v201_open);
+  setEquip('v202-icon', t.v202_open);
+
+  ['p101', 'p102', 'p103', 'p104'].forEach((p) => {
+    const dot = document.getElementById('dot-' + p);
+    const fault = t[p + '_fault'];
+    const running = t[p + '_running'];
+    dot.style.background = fault ? 'var(--fault)' : (running ? 'var(--run)' : 'var(--off)');
+  });
+  document.getElementById('dot-v201').style.background = t.v201_open ? 'var(--run)' : 'var(--off)';
+  document.getElementById('dot-v202').style.background = t.v202_open ? 'var(--run)' : 'var(--off)';
+
+  document.getElementById('cw-level-fill').setAttribute('height', (t.level / 100 * 66).toFixed(1));
+  document.getElementById('cw-level-fill').setAttribute('y', (268 - t.level / 100 * 66).toFixed(1));
+
+  const pipeActive = (id, active) => document.getElementById(id).setAttribute('stroke', active ? 'var(--pipe-active)' : 'var(--pipe)');
+  pipeActive('pipe-101-floc', t.p101_running);
+  pipeActive('pipe-floc-sed', t.p101_running);
+  pipeActive('pipe-sed-filt', t.p101_running);
+  pipeActive('pipe-filt-cl2', t.p101_running);
+  pipeActive('pipe-cl2-cw', t.p101_running);
+  pipeActive('pipe-cw-102', t.p102_running);
+  pipeActive('pipe-102-dist', t.p102_running);
+
+  const nowLabel = new Date().toLocaleTimeString();
+  trendData.labels.push(nowLabel);
+  trendData.level.push(t.level);
+  trendData.turbidity.push(t.turbidity);
+  trendData.chlorine.push(t.chlorine);
+  if (trendData.labels.length > MAX_POINTS) {
+    trendData.labels.shift(); trendData.level.shift();
+    trendData.turbidity.shift(); trendData.chlorine.shift();
+  }
+  chart.update('none');
+
+  renderAlarms(data.alarms || []);
+});
+
+function renderAlarms(alarms) {
+  const banner = document.getElementById('alarm-banner');
+  const active = alarms.filter(a => a.active);
+  if (active.length === 0) {
+    banner.innerHTML = '<span style="color: var(--text-dim); font-size: 12px;">No active alarms</span>';
+    return;
+  }
+  const priorityOrder = { High: 0, Medium: 1, Low: 2 };
+  active.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
+  banner.innerHTML = active.map(a => `
+    <div class="alarm-chip ${a.priority} ${a.acknowledged ? 'ack' : ''}">
+      <span>[${a.priority}] ${a.description}</span>
+      ${a.acknowledged ? '' : `<button onclick="ackAlarm('${a.id}')">ACK</button>`}
+    </div>
+  `).join('');
+}
+</script>
+
+</body>
+</html>
