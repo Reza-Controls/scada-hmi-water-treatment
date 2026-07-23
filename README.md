@@ -6,6 +6,10 @@ controls, and trending — plus the two engineering documents (control
 narrative and alarm rationalization) that would precede this in a real
 automation project.
 
+## Demo
+
+![Substation HMI screenshot](Screenshots/hmi_screenshot.png)
+
 ## Documents (write these before the code, like a real project)
 
 - **`control_narrative.docx`** — process description, normal operating
