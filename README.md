@@ -8,7 +8,7 @@ automation project.
 
 ## Demo
 
-![Substation HMI screenshot](Screenshots/hmi_screenshot.png)
+![Substation HMI screenshot](Screenshot/hmi_screenshot.png)
 
 ## Documents (write these before the code, like a real project)
 
